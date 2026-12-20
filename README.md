@@ -5,15 +5,20 @@ Ebeveynin seçtiği YouTube videolarını **TV gibi, tam ekran ve kilitli** gös
 
 ## Özellikler
 
+- **Çocuk profilleri:** Her çocuğa ayrı profil (ad, sevimli hayvan avatarı, renk). Her profilin kendi kategorileri, videoları, günlük süre sınırı, izleme saatleri ve izleme geçmişi var. En fazla 12 profil.
+- **Videoları profiller arasında paylaşma:** Video eklerken “Şu profillere de ekle” ile aynı listeyi birden fazla çocuğa birden ekleyin ya da bir kategoriyi sonradan **Düzenle → Başka profile kopyala** ile diğer profillere aktarın.
+- **Profil geçişi PIN ile:** Varsayılan olarak çocuk kardeşinin profiline kendi geçemez (ayarlardan kapatılırsa açılışta “Kim izliyor?” ekranı çıkar).
+- **İzleme saatleri:** Ör. 09:00–19:00. Bu saatler dışında “Şimdi dinlenme zamanı” ekranı çıkar; izlerken saat dolarsa video kapanır.
+- **İzleme geçmişi:** Her profilde son 30 izlenen video, tarih ve saatiyle.
 - **Sadece onaylı içerik:** Oynatma listesi ya da tek video bağlantısı eklersiniz. Videolar eklendiği andaki hâliyle saklanır; liste sahibi sonradan video eklese bile çocuk görmez (siz “Yenile”ye basana kadar).
 - **Kategoriler:** Her listeye ad, simge ve renk verin. Birden fazla listeyi tek kategoride birleştirebilirsiniz.
 - **YouTube'a kaçış yok:** Video, `allow-popups` izni olmayan sandbox'lı bir iframe'de oynar ve üzerinde görünmez bir kalkan vardır. YouTube logosu, başlık, “Diğer videolar” ve bitiş ekranı önerileri **tıklanamaz**. Video bitince sizin listenizdeki sıradaki video başlar.
 - **PIN korumalı ebeveyn paneli:** PIN, PBKDF2-SHA256 (150.000 tur, rastgele tuz) ile özetlenerek saklanır; düz metin tutulmaz. 5 hatalı denemeden sonra giderek uzayan bekleme süresi (30 sn → 15 dk).
 - **Tam ekran kilidi:** Tam ekrandan çıkılırsa video durur ve “Devam etmek için dokun” ekranı gelir. Sekmeyi kapatmaya çalışınca tarayıcı onay sorar. Geri tuşu, sağ tık, yakınlaştırma, yenileme ve tarayıcı kısayolları engellenir. Chrome/Edge'de Keyboard Lock ile Esc, Alt+Tab, Win, Ctrl+W tuşları da sayfaya yönlendirilir.
-- **Günlük süre sınırı:** Süre dolunca “Bugünlük bu kadar!” ekranı çıkar; devam etmek için PIN gerekir.
+- **Günlük süre sınırı (profil başına):** Süre dolunca “Bugünlük bu kadar!” ekranı çıkar; devam etmek için PIN gerekir.
 - **TV kumandası / klavye desteği:** Yön tuşları ile gezinme, Enter ile seçme.
 - **PWA:** Ana ekrana eklenebilir, tam ekran açılır, uygulama dosyaları çevrimdışı önbelleğe alınır.
-- **Yedekleme:** Listeyi `.json` olarak dışa/içe aktarın (PIN yedeğe dahil edilmez).
+- **Dışa / içe aktarma:** Tek bir profili ya da tüm siteyi (bütün profiller + ayarlar) `.json` dosyası olarak dışa aktarıp başka cihazda içe aktarın. PIN, izleme geçmişi ve günlük kullanım dosyaya yazılmaz.
 - Ebeveyn paneli 3 dakika işlem yapılmazsa kendiliğinden kapanır (açık unutulursa çocuk liste ekleyemesin diye).
 
 ## GitHub Pages'te yayınlama
@@ -42,8 +47,20 @@ Ebeveynin seçtiği YouTube videolarını **TV gibi, tam ekran ve kilitli** gös
    - Kanal sayfası bağlantısı yerine kanalın bir oynatma listesini ekleyin.
    - Bir liste en fazla ~200 video olarak okunur.
 3. İstemediğiniz videoları **Düzenle → Kaldır** ile çıkarın. Kaldırılan videolar “Yenile”de geri gelmez.
-4. **Çocuk moduna dön**'e basın. Uygulama tam ekrana geçer.
-5. Çıkmak için sağ üstteki 🔒 kilit → PIN → **Kilidi aç ve çık**.
+4. Başka çocuklar için **Profiller → + Yeni profil** ile profil açın, adını ve avatarını seçin. Panelde yaptığınız her şey üstte seçili olan profile uygulanır.
+5. **Çocuk moduna dön**'e basın. Uygulama tam ekrana geçer.
+6. Profil değiştirmek için çocuk ekranındaki avatara dokunun (PIN istenir). Hangi profilin izleyeceğini panelden **Bu profille izlet** ile de seçebilirsiniz.
+7. Çıkmak için sağ üstteki 🔒 kilit → PIN → **Kilidi aç ve çık**.
+
+## Başka cihaza taşıma
+
+| Ne yapmak istiyorsunuz? | Nasıl? |
+|---|---|
+| Her şeyi yeni bir tablete/telefona kurmak | Eski cihazda **Tüm siteyi dışa aktar** → dosyayı yeni cihaza gönderin → yeni cihazda PIN oluşturup **İçe aktar…** → **Mevcut her şeyi bununla değiştir**. |
+| Sadece bir çocuğun profilini başka cihaza taşımak | O profili seçip **Profili dışa aktar** → diğer cihazda **İçe aktar…** → **Yeni profil olarak ekle**. |
+| Bir profilin videolarını başka bir profile eklemek | Hedef profili seçip **Bu profile içe aktar** → dosyayı seçin. Aynı adlı kategoriler birleştirilir, aynı video iki kez eklenmez. |
+
+> PIN her cihazda ayrı belirlenir; yedek dosyasında yer almaz.
 
 ## ⚠️ Önemli: Tam kilit için cihaz ayarı da gerekli
 

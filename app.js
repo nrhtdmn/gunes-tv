@@ -1,5 +1,5 @@
 /*!
- * Çocuk Kanalım — ebeveyn kontrollü, kilitli çocuk TV'si
+ * Çocuk Kanalım — ebeveyn kontrollü, kilitli çocuk TV'si (çoklu profil)
  * Tüm veriler yalnızca bu tarayıcının localStorage alanında tutulur.
  */
 (() => {
@@ -9,16 +9,22 @@
      SABİTLER
      ========================================================= */
   const STORE_KEY = 'ck.data.v1';
+  const APP_ID = 'cocuk-kanalim';
   const VIDEO_RE = /^[A-Za-z0-9_-]{11}$/;
   const LIST_RE = /^[A-Za-z0-9_-]{12,64}$/;
   const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+  const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
   const ICONS = ['star', 'music', 'book', 'paw', 'car', 'rocket', 'palette', 'ball', 'heart', 'globe', 'sun', 'puzzle'];
   const COLORS = ['#ff5a3c', '#ff3d6e', '#b44dff', '#5b6cff', '#1fa8ff', '#13c4a3', '#5fbf3f', '#ffb21a', '#ff8a1f', '#8d6e63'];
+  const AVATARS = ['bear', 'cat', 'bunny', 'panda', 'fox', 'frog', 'owl', 'lion', 'chick', 'whale'];
   const YT_HOSTS = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be', 'www.youtube-nocookie.com', 'youtube-nocookie.com'];
   const EMBED_HOST = 'https://www.youtube-nocookie.com';
   const PBKDF2_ITER = 150000;
   const PARENT_IDLE_MS = 3 * 60 * 1000;   // ebeveyn paneli 3 dk işlem yapılmazsa kapanır
   const MAX_VIDEOS_PER_CHANNEL = 500;
+  const MAX_PROFILES = 12;
+  const MAX_CHANNELS = 40;
+  const HISTORY_MAX = 30;
 
   /* =========================================================
      YARDIMCILAR
@@ -54,6 +60,7 @@
     svg.append(use);
     return svg;
   }
+  const avatarEl = (p) => h('span', { class: 'avatar', '--c': p.color }, icon('a-' + p.avatar));
 
   const thumb = (id, q = 'hqdefault') => `https://i.ytimg.com/vi/${id}/${q}.jpg`;
   const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -68,6 +75,7 @@
   };
   const clampStr = (s, n) => (typeof s === 'string' ? s.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, n) : '');
   const withTimeout = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(r, ms))]);
+  const fileSafe = (s) => s.toLocaleLowerCase('tr').replace(/ç/g, 'c').replace(/ğ/g, 'g').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ş/g, 's').replace(/ü/g, 'u').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'profil';
 
   let toastTimer;
   function toast(msg, ms = 2600) {
@@ -81,13 +89,22 @@
   /* =========================================================
      DEPOLAMA
      ========================================================= */
-  function defaults() {
+  function newProfile(name = 'Çocuğum', i = 0) {
     return {
-      version: 1,
+      id: uid(), name, avatar: AVATARS[i % AVATARS.length], color: COLORS[(i * 3) % COLORS.length],
+      channels: [], dailyLimitMin: 0, hours: { from: '', to: '' },
+      usage: { date: today(), seconds: 0 }, history: [],
+    };
+  }
+
+  function defaults() {
+    const p = newProfile();
+    return {
+      version: 2,
       pin: null,
-      channels: [],
-      settings: { dailyLimitMin: 0, autoplay: true, wakeLock: true },
-      usage: { date: today(), seconds: 0 },
+      profiles: [p],
+      activeProfileId: p.id,
+      settings: { autoplay: true, wakeLock: true, switchNeedsPin: true },
       lockout: { fails: 0, until: 0 },
     };
   }
@@ -97,7 +114,7 @@
     return { id: v.id, title: clampStr(v.title, 200) || 'Video' };
   }
 
-  function cleanChannel(c) {
+  function cleanChannel(c, keepId = true) {
     if (!c || typeof c !== 'object') return null;
     const seen = new Set();
     const videos = (Array.isArray(c.videos) ? c.videos : [])
@@ -109,12 +126,37 @@
       .map((s) => ({ type: s.type, id: s.id }));
     const hidden = (Array.isArray(c.hidden) ? c.hidden : []).filter((id) => VIDEO_RE.test(id));
     return {
-      id: typeof c.id === 'string' && /^[a-z0-9]{4,40}$/.test(c.id) ? c.id : uid(),
+      id: keepId && typeof c.id === 'string' && /^[a-z0-9]{4,40}$/.test(c.id) ? c.id : uid(),
       name: clampStr(c.name, 24) || 'Videolar',
       icon: ICONS.includes(c.icon) ? c.icon : 'star',
       color: COLOR_RE.test(c.color) ? c.color : COLORS[0],
       sources, videos, hidden,
     };
+  }
+
+  function cleanProfile(p, i = 0, keepIds = true) {
+    if (!p || typeof p !== 'object') return null;
+    const base = newProfile('', i);
+    const hours = p.hours || {};
+    const usage = p.usage || {};
+    return {
+      id: keepIds && typeof p.id === 'string' && /^[a-z0-9]{4,40}$/.test(p.id) ? p.id : base.id,
+      name: clampStr(p.name, 20) || `Çocuk ${i + 1}`,
+      avatar: AVATARS.includes(p.avatar) ? p.avatar : base.avatar,
+      color: COLOR_RE.test(p.color) ? p.color : base.color,
+      channels: (Array.isArray(p.channels) ? p.channels : []).map((c) => cleanChannel(c, keepIds)).filter(Boolean).slice(0, MAX_CHANNELS),
+      dailyLimitMin: Math.min(600, Math.max(0, Math.round(Number(p.dailyLimitMin) || 0))),
+      hours: { from: TIME_RE.test(hours.from) ? hours.from : '', to: TIME_RE.test(hours.to) ? hours.to : '' },
+      usage: { date: today(), seconds: usage.date === today() ? Math.max(0, Number(usage.seconds) || 0) : 0 },
+      history: (Array.isArray(p.history) ? p.history : [])
+        .filter((x) => x && VIDEO_RE.test(x.id) && Number.isFinite(x.at))
+        .map((x) => ({ id: x.id, title: clampStr(x.title, 200) || 'Video', at: x.at }))
+        .slice(0, HISTORY_MAX),
+    };
+  }
+
+  function cleanSettings(s = {}) {
+    return { autoplay: s.autoplay !== false, wakeLock: s.wakeLock !== false, switchNeedsPin: s.switchNeedsPin !== false };
   }
 
   function cleanDb(raw) {
@@ -123,16 +165,23 @@
     if (raw.pin && typeof raw.pin.hash === 'string' && typeof raw.pin.salt === 'string') {
       d.pin = { hash: raw.pin.hash, salt: raw.pin.salt, iter: Number(raw.pin.iter) || PBKDF2_ITER };
     }
-    d.channels = (Array.isArray(raw.channels) ? raw.channels : []).map(cleanChannel).filter(Boolean).slice(0, 40);
-    const s = raw.settings || {};
-    d.settings.dailyLimitMin = Math.min(600, Math.max(0, Math.round(Number(s.dailyLimitMin) || 0)));
-    d.settings.autoplay = s.autoplay !== false;
-    d.settings.wakeLock = s.wakeLock !== false;
-    if (raw.usage && raw.usage.date === today()) d.usage.seconds = Math.max(0, Number(raw.usage.seconds) || 0);
+    d.settings = cleanSettings(raw.settings);
     if (raw.lockout) {
       d.lockout.fails = Math.max(0, Number(raw.lockout.fails) || 0);
       d.lockout.until = Math.max(0, Number(raw.lockout.until) || 0);
     }
+    let profiles;
+    if (Array.isArray(raw.profiles)) {
+      profiles = raw.profiles.map((p, i) => cleanProfile(p, i)).filter(Boolean).slice(0, MAX_PROFILES);
+    } else if (Array.isArray(raw.channels)) {
+      // Eski sürüm (tek liste) → ilk profile taşı
+      profiles = [cleanProfile({
+        name: 'Çocuğum', channels: raw.channels,
+        dailyLimitMin: raw.settings?.dailyLimitMin, usage: raw.usage,
+      }, 0)];
+    }
+    if (profiles && profiles.length) d.profiles = profiles;
+    d.activeProfileId = d.profiles.some((p) => p.id === raw.activeProfileId) ? raw.activeProfileId : d.profiles[0].id;
     return d;
   }
 
@@ -146,9 +195,12 @@
   }
 
   let db = loadDb();
+  saveDb(); // eski sürümden geçişi kalıcı yap
 
-  // Kalıcı depolama iste (tarayıcı alan açmak için verileri silmesin)
   try { navigator.storage?.persist?.(); } catch { /* yok say */ }
+
+  const profileById = (id) => db.profiles.find((p) => p.id === id);
+  const activeProfile = () => profileById(db.activeProfileId) || db.profiles[0];
 
   /* =========================================================
      PIN (PBKDF2-SHA256 + tuz)
@@ -170,7 +222,6 @@
   async function checkPin(pin) {
     if (!db.pin) return false;
     const got = await derive(pin, db.pin.salt, db.pin.iter);
-    // sabit zamanlı karşılaştırma
     let diff = got.length ^ db.pin.hash.length;
     for (let i = 0; i < got.length; i++) diff |= got.charCodeAt(i) ^ (db.pin.hash.charCodeAt(i) || 0);
     return diff === 0;
@@ -179,7 +230,7 @@
   /* =========================================================
      GÖRÜNÜMLER
      ========================================================= */
-  const views = ['start', 'home', 'player', 'timeup', 'unlocked'];
+  const views = ['start', 'picker', 'home', 'player', 'timeup', 'unlocked'];
   let currentView = 'start';
   function showView(name) {
     currentView = name;
@@ -224,7 +275,8 @@
     locked = true;
     document.body.classList.add('locked');
     $('resume').hidden = true;
-    goHome();
+    if (!db.settings.switchNeedsPin && db.profiles.length > 1) showPicker();
+    else goHome();
     // Ekranı beklemeden değiştir; bazı tarayıcılarda tam ekran sözü hiç dönmeyebilir
     await withTimeout(goFullscreen(), 1500);
   }
@@ -258,7 +310,6 @@
   });
   $('btn-resume-parent').addEventListener('click', () => openParentGate());
 
-  // Sekme/pencere kapatılmak istenirse tarayıcı onay sorsun
   window.addEventListener('beforeunload', (e) => {
     if (!locked) return;
     e.preventDefault();
@@ -275,13 +326,11 @@
     if (currentView === 'player') goHome();
   });
 
-  // Uygulamadan çıkılırsa (sekme değişimi, ana ekran) videoyu durdur
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { pausePlayer(); releaseWakeLock(); }
     else if (locked && fsSupported && !fsElement() && !isStandaloneFs()) $('resume').hidden = false;
   });
 
-  // Sağ tık, seçme, sürükleme, yakınlaştırma engelleri
   const inEditable = (t) => t && (t.closest?.('input, textarea, select, [contenteditable]'));
   document.addEventListener('contextmenu', (e) => { if (!inEditable(e.target)) e.preventDefault(); });
   document.addEventListener('selectstart', (e) => { if (!inEditable(e.target) && !e.target.closest?.('.parent')) e.preventDefault(); });
@@ -296,18 +345,16 @@
     lastTouchEnd = now;
   }, { passive: false });
 
-  // Kısayol tuşu engelleri
   const BLOCK_CTRL = new Set(['r', 'w', 'n', 't', 'p', 's', 'u', 'o', 'l', 'f', 'g', 'h', 'j', 'd', 'e', 'k', 'q', '+', '-', '=', '0', 'tab', 'pageup', 'pagedown']);
   window.addEventListener('keydown', (e) => {
     const k = (e.key || '').toLowerCase();
-    if (k === 'f5' || k === 'f11' || k === 'f12' || k === 'f3' || k === 'f6' || k === 'f7' || k === 'browserback' || k === 'browserforward' || k === 'browserhome' || k === 'browsersearch') { e.preventDefault(); return; }
+    if (['f3', 'f5', 'f6', 'f7', 'f11', 'f12', 'browserback', 'browserforward', 'browserhome', 'browsersearch'].includes(k)) { e.preventDefault(); return; }
     if ((e.ctrlKey || e.metaKey) && (BLOCK_CTRL.has(k) || e.shiftKey)) {
-      // ebeveyn panelindeki metin kutularında kopyala/yapıştır serbest
       if (inEditable(e.target) && ['a', 'c', 'v', 'x', 'z', 'y'].includes(k)) return;
       e.preventDefault(); return;
     }
     if (e.altKey && (k === 'arrowleft' || k === 'arrowright' || k === 'home' || k === 'f4')) { e.preventDefault(); return; }
-    if (locked && (k === 'escape' || k === 'meta' || k === 'os')) { e.preventDefault(); }
+    if (locked && (k === 'escape' || k === 'meta' || k === 'os')) e.preventDefault();
   }, true);
 
   /* =========================================================
@@ -327,31 +374,68 @@
   }
 
   /* =========================================================
+     PROFİL SEÇİMİ
+     ========================================================= */
+  function showPicker() {
+    stopPlayer();
+    $('picker-list').replaceChildren(...db.profiles.map((p, i) => h('button', {
+      class: 'pick', type: 'button', style: { animationDelay: i * 60 + 'ms' },
+      onclick: () => selectProfile(p.id),
+    }, avatarEl(p), h('span', { text: p.name }))));
+    showView('picker');
+  }
+
+  function selectProfile(id) {
+    if (!profileById(id)) return;
+    if (db.activeProfileId !== id) { db.activeProfileId = id; currentChannelId = null; saveDb(); }
+    goHome();
+  }
+
+  async function requestProfileSwitch() {
+    if (db.profiles.length < 2) return;
+    pausePlayer();
+    if (db.settings.switchNeedsPin) {
+      const ok = await askPin('check', 'Profil değiştirmek için PIN girin');
+      if (!ok) return;
+    }
+    showPicker();
+  }
+  $('btn-profile').addEventListener('click', requestProfileSwitch);
+  $('btn-timeup-switch').addEventListener('click', requestProfileSwitch);
+  $('btn-picker-parent').addEventListener('click', () => openParentGate());
+
+  /* =========================================================
      ÇOCUK ANA EKRANI
      ========================================================= */
   let currentChannelId = null;
-  const channelById = (id) => db.channels.find((c) => c.id === id);
-  const visibleChannels = () => db.channels.filter((c) => c.videos.length);
+  const channelById = (id) => activeProfile().channels.find((c) => c.id === id);
+  const visibleChannels = () => activeProfile().channels.filter((c) => c.videos.length);
 
   function goHome() {
     stopPlayer();
-    if (isTimeUp()) { showTimeUp(); return; }
+    if (timeBlock()) { showTimeUp(); return; }
     renderHome();
     showView('home');
     layoutShelf();
   }
 
   function renderHome() {
+    const p = activeProfile();
+    const pb = $('btn-profile');
+    pb.hidden = db.profiles.length < 2;
+    pb.replaceChildren(avatarEl(p));
+    pb.setAttribute('aria-label', `${p.name} — profil değiştir`);
+
     const chans = visibleChannels();
     if (!chans.find((c) => c.id === currentChannelId)) currentChannelId = chans[0]?.id || null;
     const cats = $('cats');
+    cats.setAttribute('role', 'tablist');
     cats.replaceChildren(...chans.map((c) => h('button', {
       class: 'cat', type: 'button', role: 'tab',
       'aria-selected': String(c.id === currentChannelId),
       '--c': c.color,
       onclick: () => selectChannel(c.id),
     }, h('span', { class: 'cat-bubble' }, icon('c-' + c.icon)), h('span', { class: 'cat-label', text: c.name }))));
-    cats.setAttribute('role', 'tablist');
     renderShelf();
   }
 
@@ -360,7 +444,6 @@
     currentChannelId = id;
     renderHome();
     $('shelf').scrollTo({ left: 0, top: 0 });
-    // seçilen kategoriye odaklan
     const sel = $('cats').querySelector('[aria-selected="true"]');
     sel?.focus({ preventScroll: true });
     sel?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
@@ -370,8 +453,9 @@
     const shelf = $('shelf');
     const ch = channelById(currentChannelId);
     $('empty').hidden = !!ch;
-    $('view-home').style.setProperty('--cat', ch ? ch.color : '#ff5a3c');
-    document.documentElement.style.setProperty('--cat', ch ? ch.color : '#ff5a3c');
+    const col = ch ? ch.color : activeProfile().color;
+    $('view-home').style.setProperty('--cat', col);
+    document.documentElement.style.setProperty('--cat', col);
     if (!ch) { shelf.replaceChildren(); return; }
     shelf.replaceChildren(...ch.videos.map((v, i) => h('button', {
       class: 'card', type: 'button',
@@ -399,7 +483,6 @@
   }
   window.addEventListener('resize', () => layoutShelf());
 
-  // Fare tekerleği ile yatay kaydırma
   $('shelf').addEventListener('wheel', (e) => {
     const s = e.currentTarget;
     if (s.scrollWidth > s.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
@@ -435,14 +518,13 @@
      ========================================================= */
   let player = null;
   let playerReady = false;
-  let playQueue = [];      // { id, title }
+  let playQueue = [];
   let playIndex = 0;
-  let playChannelId = null;
   let errorStreak = 0;
   let controlsTimer = null;
   let progressTimer = null;
   let pendingVideo = null;
-  let lastState = -1;
+  let lastLogged = null;
 
   function embedSrc(videoId) {
     const p = new URLSearchParams({
@@ -454,10 +536,9 @@
   }
 
   async function openPlayer(channelId, index) {
-    if (isTimeUp()) { showTimeUp(); return; }
+    if (timeBlock()) { showTimeUp(); return; }
     const ch = channelById(channelId);
     if (!ch || !ch.videos.length) return;
-    playChannelId = channelId;
     playQueue = ch.videos.slice();
     playIndex = Math.max(0, Math.min(index, playQueue.length - 1));
     errorStreak = 0;
@@ -516,7 +597,6 @@
     }
   }
 
-  // Tarayıcı otomatik oynatmayı engellerse büyük oynat düğmesini göster
   let autoplayTimer;
   function autoplayWatch() {
     clearTimeout(autoplayTimer);
@@ -531,8 +611,16 @@
     }, 4000);
   }
 
+  function logHistory() {
+    const v = playQueue[playIndex];
+    if (!v || lastLogged === v.id + ':' + playIndex) return;
+    lastLogged = v.id + ':' + playIndex;
+    const p = activeProfile();
+    p.history = [{ id: v.id, title: v.title, at: Date.now() }, ...p.history.filter((x) => x.id !== v.id)].slice(0, HISTORY_MAX);
+    saveDb();
+  }
+
   function onPlayerState(e) {
-    lastState = e.data;
     const S = YT.PlayerState;
     if (e.data === S.PLAYING) {
       errorStreak = 0;
@@ -540,6 +628,7 @@
       $('paused-cover').hidden = true;
       setPlayIcon(true);
       requestWakeLock();
+      logHistory();
       if (currentView !== 'player' || (locked && !$('resume').hidden) || isOpen('pin') || isOpen('parent')) pausePlayer();
     } else if (e.data === S.PAUSED) {
       setPlayIcon(false);
@@ -575,7 +664,7 @@
     const st = player.getPlayerState();
     if (st === 1 || st === 3) player.pauseVideo();
     else {
-      if (isTimeUp()) { showTimeUp(); return; }
+      if (timeBlock()) { showTimeUp(); return; }
       if (st === 0) player.seekTo(0, true);
       player.playVideo();
     }
@@ -614,11 +703,16 @@
   }
   function hideControls() {
     const st = player?.getPlayerState?.();
-    if (st === 2 || st === 0) return; // duraklatılmışken açık kalsın
-    if ($('controls').contains(document.activeElement) && document.activeElement !== document.body && lastKeyNav > Date.now() - 4000) {
+    if (st === 2 || st === 0) return;
+    if ($('controls').contains(document.activeElement) && lastKeyNav > Date.now() - 4000) {
       controlsTimer = setTimeout(hideControls, 4000);
       return;
     }
+    $('controls').classList.remove('show');
+  }
+  function hideControlsNow() {
+    const st = player?.getPlayerState?.();
+    if (st === 2 || st === 0) return;
     $('controls').classList.remove('show');
   }
 
@@ -653,11 +747,6 @@
     if ($('controls').classList.contains('show')) hideControlsNow();
     else showControls();
   });
-  function hideControlsNow() {
-    const st = player?.getPlayerState?.();
-    if (st === 2 || st === 0) return;
-    $('controls').classList.remove('show');
-  }
   $('controls').addEventListener('pointerdown', () => showControls());
   $('btn-play').addEventListener('click', togglePlay);
   $('btn-big-play').addEventListener('click', togglePlay);
@@ -667,38 +756,64 @@
   $('btn-lock-player').addEventListener('click', () => { pausePlayer(); openParentGate(); });
 
   /* =========================================================
-     GÜNLÜK SÜRE SINIRI
+     SÜRE SINIRI VE İZLEME SAATLERİ (profil başına)
      ========================================================= */
-  function isTimeUp() {
-    if (db.usage.date !== today()) { db.usage = { date: today(), seconds: 0 }; saveDb(); }
-    const lim = db.settings.dailyLimitMin;
-    return locked && lim > 0 && db.usage.seconds >= lim * 60;
+  const nowHM = () => { const d = new Date(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  function rollUsage(p) { if (p.usage.date !== today()) p.usage = { date: today(), seconds: 0 }; }
+
+  // 'limit' | 'hours' | null
+  function timeBlock() {
+    if (!locked) return null;
+    const p = activeProfile();
+    rollUsage(p);
+    const { from, to } = p.hours;
+    if (from && to && from !== to) {
+      const n = nowHM();
+      const inside = from < to ? (n >= from && n < to) : (n >= from || n < to);
+      if (!inside) return 'hours';
+    }
+    if (p.dailyLimitMin > 0 && p.usage.seconds >= p.dailyLimitMin * 60) return 'limit';
+    return null;
   }
+
   function showTimeUp() {
     stopPlayer();
+    const why = timeBlock();
+    const p = activeProfile();
+    if (why === 'hours') {
+      $('timeup-title').textContent = 'Şimdi dinlenme zamanı';
+      $('timeup-text').textContent = `${p.name}, izleme saatin ${p.hours.from} – ${p.hours.to} arası.`;
+    } else {
+      $('timeup-title').textContent = 'Bugünlük bu kadar!';
+      $('timeup-text').textContent = `Aferin ${p.name}! Gözlerin biraz dinlensin. Yarın yine izleriz.`;
+    }
+    $('btn-timeup-switch').hidden = db.profiles.length < 2;
     showView('timeup');
   }
+
   let usageTick = 0;
   setInterval(() => {
+    // izleme saati bittiyse oynatırken bile kapat
+    if (locked && (currentView === 'home' || currentView === 'player') && timeBlock() === 'hours') { showTimeUp(); return; }
     if (!player || !playerReady || document.hidden || currentView !== 'player') return;
     if (player.getPlayerState?.() !== 1) return;
-    if (db.usage.date !== today()) db.usage = { date: today(), seconds: 0 };
-    db.usage.seconds += 1;
+    const p = activeProfile();
+    rollUsage(p);
+    p.usage.seconds += 1;
     if (++usageTick % 10 === 0) saveDb();
-    if (isTimeUp()) { saveDb(); showTimeUp(); }
+    if (timeBlock()) { saveDb(); showTimeUp(); }
   }, 1000);
   $('btn-timeup-parent').addEventListener('click', () => openParentGate());
 
   /* =========================================================
      PIN EKRANI
      ========================================================= */
-  let pinState = null; // { mode: 'check'|'create'|'confirm', buf, first, resolve, maxLen }
+  let pinState = null;
   const PIN_MIN = 4, PIN_MAX = 8;
 
   function buildPad() {
-    const pad = $('pin-pad');
     const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'del', '0', 'ok'];
-    pad.replaceChildren(...keys.map((k) => {
+    $('pin-pad').replaceChildren(...keys.map((k) => {
       if (k === 'del') return h('button', { class: 'pin-key', type: 'button', 'aria-label': 'Sil', onclick: () => pinInput('del') }, icon('i-backspace'));
       if (k === 'ok') return h('button', { class: 'pin-key ok', type: 'button', text: 'Tamam', onclick: () => pinInput('ok') });
       return h('button', { class: 'pin-key', type: 'button', text: k, onclick: () => pinInput(k) });
@@ -707,27 +822,26 @@
   buildPad();
 
   function renderPinDots() {
-    const dots = $('pin-dots');
     const n = Math.max(PIN_MIN, pinState.buf.length);
-    dots.replaceChildren(...Array.from({ length: n }, (_, i) => h('i', { class: i < pinState.buf.length ? 'on' : '' })));
+    $('pin-dots').replaceChildren(...Array.from({ length: n }, (_, i) => h('i', { class: i < pinState.buf.length ? 'on' : '' })));
   }
-
   function setPinHint(text, err = false) {
     const el = $('pin-hint');
     el.textContent = text;
     el.classList.toggle('err', err);
   }
 
-  function askPin(mode) {
+  function askPin(mode, hint) {
     return new Promise((resolve) => {
       if (!window.crypto?.subtle) {
         toast('PIN için güvenli bağlantı (https) gerekli.', 4000);
         resolve(false);
         return;
       }
-      pinState = { mode, buf: '', first: '', resolve, busy: false };
-      $('pin-title').textContent = mode === 'check' ? "Ebeveyn PIN'i" : "Yeni PIN oluştur";
-      setPinHint(mode === 'check' ? 'Devam etmek için PIN girin' : `${PIN_MIN}-${PIN_MAX} haneli bir PIN seçin`);
+      if (pinState) closePin(false);
+      pinState = { mode, buf: '', first: '', resolve, busy: false, hint: hint || 'Devam etmek için PIN girin' };
+      $('pin-title').textContent = mode === 'check' ? "Ebeveyn PIN'i" : 'Yeni PIN oluştur';
+      setPinHint(mode === 'check' ? pinState.hint : `${PIN_MIN}-${PIN_MAX} haneli bir PIN seçin`);
       renderPinDots();
       $('pin').hidden = false;
       $('pin-pad').classList.remove('locked');
@@ -758,7 +872,7 @@
       }
       if ($('pin-pad').classList.contains('locked')) {
         $('pin-pad').classList.remove('locked');
-        setPinHint('Devam etmek için PIN girin');
+        setPinHint(pinState?.hint || 'Devam etmek için PIN girin');
       }
       clearInterval(lockoutTimer);
       return false;
@@ -783,7 +897,6 @@
       renderPinDots();
       return;
     }
-    // Tamam
     const pin = pinState.buf;
     if (pin.length < PIN_MIN) { setPinHint(`En az ${PIN_MIN} hane girin`, true); shakeDots(); return; }
 
@@ -807,7 +920,6 @@
       closePin(true);
       return;
     }
-    // check
     pinState.busy = true;
     setPinHint('Kontrol ediliyor…');
     const ok = await checkPin(pin);
@@ -834,11 +946,9 @@
     if (!pinState) return;
     if (/^[0-9]$/.test(e.key)) {
       e.preventDefault();
-      // klavyeyle yazılıyorsa Enter = Tamam olsun
       if (document.activeElement?.classList.contains('pin-key')) document.activeElement.blur();
       pinInput(e.key);
-    }
-    else if (e.key === 'Backspace') { e.preventDefault(); pinInput('del'); }
+    } else if (e.key === 'Backspace') { e.preventDefault(); pinInput('del'); }
     else if (e.key === 'Enter' && !(document.activeElement?.classList.contains('pin-key'))) { e.preventDefault(); pinInput('ok'); }
   });
 
@@ -860,7 +970,10 @@
   let parentIdle;
   let addIcon = ICONS[0];
   let addColor = COLORS[0];
+  let editProfileId = null;
+  const addAlso = new Set();
   const expanded = new Set();
+  const editProfile = () => profileById(editProfileId) || activeProfile();
 
   function bumpParentIdle() {
     clearTimeout(parentIdle);
@@ -872,11 +985,13 @@
 
   function openParent() {
     $('resume').hidden = true;
+    editProfileId = activeProfile().id;
+    addAlso.clear();
+    $('import-box').hidden = true;
     renderParent();
     $('parent').hidden = false;
     $('parent').querySelector('.parent-body').scrollTop = 0;
     bumpParentIdle();
-    requestAnimationFrame(() => $('add-url').focus());
   }
 
   function closeParent(backToKid = true) {
@@ -904,12 +1019,77 @@
   $('unlock-exit').addEventListener('click', unlockAndExit);
 
   function renderParent() {
+    renderProfiles();
     renderPickers();
+    renderAddAlso();
     renderTargets();
     renderChanList();
-    renderSettings();
+    renderTimeSettings();
+    renderHistory();
+    renderGeneral();
+    for (const el of document.querySelectorAll('[data-prof-name]')) el.textContent = db.profiles.length > 1 ? editProfile().name : '';
   }
 
+  /* ---------- profiller ---------- */
+  function renderProfiles() {
+    const ep = editProfile();
+    $('prof-tabs').replaceChildren(
+      ...db.profiles.map((p) => h('button', {
+        class: 'prof-tab', type: 'button', 'aria-pressed': String(p.id === ep.id), '--c': p.color,
+        onclick: () => { editProfileId = p.id; expanded.clear(); addAlso.clear(); renderParent(); },
+      }, avatarEl(p), h('span', { text: p.name }), p.id === db.activeProfileId ? h('span', { class: 'badge', text: 'İzleyen' }) : null)),
+      db.profiles.length < MAX_PROFILES ? h('button', {
+        class: 'prof-tab add', type: 'button',
+        onclick: () => {
+          const p = newProfile(`Çocuk ${db.profiles.length + 1}`, db.profiles.length);
+          db.profiles.push(p);
+          editProfileId = p.id;
+          saveDb(); renderParent();
+          $('prof-name').focus(); $('prof-name').select();
+          toast('Yeni profil eklendi. Adını ve avatarını seçin.');
+        },
+      }, icon('i-plus'), 'Yeni profil') : null,
+    );
+
+    $('prof-name').value = ep.name;
+    $('prof-avatar').replaceChildren(...AVATARS.map((a) => h('button', {
+      class: 'avatar-opt', type: 'button', 'aria-label': a, 'aria-pressed': String(a === ep.avatar), '--c': ep.color,
+      onclick: () => { ep.avatar = a; saveDb(); renderProfiles(); renderAddAlso(); },
+    }, h('span', { class: 'avatar', '--c': ep.color }, icon('a-' + a)))));
+    $('prof-color').replaceChildren(...COLORS.map((c) => h('button', {
+      class: 'color-opt', type: 'button', 'aria-label': c, 'aria-pressed': String(c === ep.color), '--c': c,
+      onclick: () => { ep.color = c; saveDb(); renderProfiles(); renderAddAlso(); },
+    })));
+    $('prof-activate').disabled = ep.id === db.activeProfileId;
+    $('prof-activate').textContent = ep.id === db.activeProfileId ? 'Şu an bu profil izliyor' : 'Bu profille izlet';
+
+    const slot = $('prof-delete-slot');
+    slot.replaceChildren(db.profiles.length > 1
+      ? confirmBtn('Profili sil', `“${ep.name}” silinsin mi?`, 'ghost', () => {
+        db.profiles = db.profiles.filter((p) => p.id !== ep.id);
+        if (db.activeProfileId === ep.id) db.activeProfileId = db.profiles[0].id;
+        editProfileId = db.activeProfileId;
+        currentChannelId = null;
+        saveDb(); renderParent();
+        toast('Profil silindi');
+      })
+      : '');
+  }
+
+  $('prof-name').addEventListener('change', () => {
+    const ep = editProfile();
+    ep.name = clampStr($('prof-name').value, 20) || ep.name;
+    $('prof-name').value = ep.name;
+    saveDb(); renderParent();
+  });
+  $('prof-activate').addEventListener('click', () => {
+    db.activeProfileId = editProfile().id;
+    currentChannelId = null;
+    saveDb(); renderParent();
+    toast(`Artık “${editProfile().name}” izliyor`);
+  });
+
+  /* ---------- ekleme formu ---------- */
   function renderPickers() {
     $('icon-pick').replaceChildren(...ICONS.map((ic) => h('button', {
       class: 'icon-opt', type: 'button', 'aria-label': ic, 'aria-pressed': String(ic === addIcon), '--pick': addColor,
@@ -921,45 +1101,96 @@
     })));
   }
 
+  function renderAddAlso() {
+    const others = db.profiles.filter((p) => p.id !== editProfile().id);
+    $('add-also-wrap').hidden = !others.length;
+    for (const id of [...addAlso]) if (!others.some((p) => p.id === id)) addAlso.delete(id);
+    $('add-also').replaceChildren(...others.map((p) => h('button', {
+      class: 'chip', type: 'button', 'aria-pressed': String(addAlso.has(p.id)), '--c': p.color,
+      onclick: () => { addAlso.has(p.id) ? addAlso.delete(p.id) : addAlso.add(p.id); renderAddAlso(); },
+    }, avatarEl(p), p.name)));
+  }
+
   function renderTargets() {
     const sel = $('add-target');
     const cur = sel.value;
-    sel.replaceChildren(h('option', { value: '', text: 'Yeni kategori' }), ...db.channels.map((c) => h('option', { value: c.id, text: c.name })));
-    sel.value = db.channels.some((c) => c.id === cur) ? cur : '';
+    const chans = editProfile().channels;
+    sel.replaceChildren(h('option', { value: '', text: 'Yeni kategori' }), ...chans.map((c) => h('option', { value: c.id, text: c.name })));
+    sel.value = chans.some((c) => c.id === cur) ? cur : '';
     syncTarget();
   }
   function syncTarget() {
     const isNew = !$('add-target').value;
     $('add-name').disabled = !isNew;
-    $('icon-pick').closest('.field').style.opacity = isNew ? '1' : '.4';
-    $('color-pick').closest('.field').style.opacity = isNew ? '1' : '.4';
-    $('icon-pick').closest('.field').style.pointerEvents = isNew ? '' : 'none';
-    $('color-pick').closest('.field').style.pointerEvents = isNew ? '' : 'none';
+    for (const id of ['icon-pick', 'color-pick']) {
+      const f = $(id).closest('.field');
+      f.style.opacity = isNew ? '1' : '.4';
+      f.style.pointerEvents = isNew ? '' : 'none';
+    }
   }
   $('add-target').addEventListener('change', syncTarget);
 
-  function renderSettings() {
-    $('limit-val').textContent = db.settings.dailyLimitMin ? `${db.settings.dailyLimitMin} dk` : 'Sınırsız';
-    if (db.usage.date !== today()) db.usage = { date: today(), seconds: 0 };
-    $('usage-text').textContent = `${Math.floor(db.usage.seconds / 60)} dk ${db.usage.seconds % 60} sn`;
-    $('set-autoplay').checked = db.settings.autoplay;
-    $('set-wakelock').checked = db.settings.wakeLock;
+  /* ---------- süre ---------- */
+  function renderTimeSettings() {
+    const p = editProfile();
+    rollUsage(p);
+    $('limit-val').textContent = p.dailyLimitMin ? `${p.dailyLimitMin} dk` : 'Sınırsız';
+    $('usage-text').textContent = `${Math.floor(p.usage.seconds / 60)} dk ${p.usage.seconds % 60} sn`;
+    $('hours-from').value = p.hours.from;
+    $('hours-to').value = p.hours.to;
   }
   const LIMIT_STEPS = [0, 15, 30, 45, 60, 75, 90, 120, 150, 180, 240];
   function stepLimit(dir) {
-    const cur = db.settings.dailyLimitMin;
+    const p = editProfile();
+    const cur = p.dailyLimitMin;
     let i = LIMIT_STEPS.findIndex((s) => s >= cur);
     if (i < 0) i = LIMIT_STEPS.length - 1;
     if (LIMIT_STEPS[i] !== cur && dir < 0) i++;
     i = Math.max(0, Math.min(LIMIT_STEPS.length - 1, i + dir));
-    db.settings.dailyLimitMin = LIMIT_STEPS[i];
-    saveDb(); renderSettings();
+    p.dailyLimitMin = LIMIT_STEPS[i];
+    saveDb(); renderTimeSettings();
   }
   $('limit-minus').addEventListener('click', () => stepLimit(-1));
   $('limit-plus').addEventListener('click', () => stepLimit(1));
-  $('usage-reset').addEventListener('click', () => { db.usage = { date: today(), seconds: 0 }; saveDb(); renderSettings(); toast('Bugünkü süre sıfırlandı'); });
+  $('usage-reset').addEventListener('click', () => {
+    editProfile().usage = { date: today(), seconds: 0 };
+    saveDb(); renderTimeSettings(); toast('Bugünkü süre sıfırlandı');
+  });
+  function saveHours() {
+    const p = editProfile();
+    const f = $('hours-from').value, t = $('hours-to').value;
+    p.hours = { from: TIME_RE.test(f) ? f : '', to: TIME_RE.test(t) ? t : '' };
+    saveDb();
+    if ((p.hours.from && !p.hours.to) || (!p.hours.from && p.hours.to)) toast('Başlangıç ve bitiş saatinin ikisini de girin.');
+  }
+  $('hours-from').addEventListener('change', saveHours);
+  $('hours-to').addEventListener('change', saveHours);
+  $('hours-clear').addEventListener('click', () => { editProfile().hours = { from: '', to: '' }; saveDb(); renderTimeSettings(); });
+
+  /* ---------- geçmiş ---------- */
+  function renderHistory() {
+    const p = editProfile();
+    const box = $('history');
+    if (!p.history.length) { box.replaceChildren(h('div', { class: 'muted', text: 'Henüz izlenen video yok.' })); return; }
+    const fmt = new Intl.DateTimeFormat('tr-TR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    box.replaceChildren(
+      ...p.history.map((x) => h('div', { class: 'vid-row' },
+        h('img', { src: thumb(x.id, 'mqdefault'), alt: '', loading: 'lazy' }),
+        h('div', { class: 't', text: x.title }),
+        h('small', { text: fmt.format(x.at) }))),
+      h('div', { class: 'btn-row' }, h('button', { class: 'btn small', type: 'button', text: 'Geçmişi temizle', onclick: () => { p.history = []; saveDb(); renderHistory(); } })),
+    );
+  }
+
+  /* ---------- genel ---------- */
+  function renderGeneral() {
+    $('set-autoplay').checked = db.settings.autoplay;
+    $('set-wakelock').checked = db.settings.wakeLock;
+    $('set-switchpin').checked = db.settings.switchNeedsPin;
+  }
   $('set-autoplay').addEventListener('change', (e) => { db.settings.autoplay = e.target.checked; saveDb(); });
   $('set-wakelock').addEventListener('change', (e) => { db.settings.wakeLock = e.target.checked; saveDb(); if (!e.target.checked) releaseWakeLock(); });
+  $('set-switchpin').addEventListener('change', (e) => { db.settings.switchNeedsPin = e.target.checked; saveDb(); });
   $('pin-change').addEventListener('click', async () => {
     const ok = await askPin('check');
     if (!ok) return;
@@ -967,7 +1198,7 @@
     if (created) toast('PIN değiştirildi');
   });
 
-  /* ---------- kanal listesi ---------- */
+  /* ---------- kategori listesi ---------- */
   function confirmBtn(label, confirmLabel, cls, onConfirm) {
     let armed = false, t;
     const b = h('button', { class: `btn small ${cls}`, type: 'button', text: label });
@@ -985,11 +1216,12 @@
 
   function renderChanList() {
     const list = $('chan-list');
-    if (!db.channels.length) {
-      list.replaceChildren(h('div', { class: 'chan-empty', text: 'Henüz kategori yok. Yukarıdan bir YouTube oynatma listesi bağlantısı ekleyin.' }));
+    const ep = editProfile();
+    if (!ep.channels.length) {
+      list.replaceChildren(h('div', { class: 'chan-empty', text: `${ep.name} için henüz kategori yok. Yukarıdan bir YouTube oynatma listesi bağlantısı ekleyin.` }));
       return;
     }
-    list.replaceChildren(...db.channels.map((c, idx) => {
+    list.replaceChildren(...ep.channels.map((c, idx) => {
       const hasPl = c.sources.some((s) => s.type === 'playlist');
       const open = expanded.has(c.id);
       const row = h('div', { class: 'chan-row' },
@@ -999,14 +1231,32 @@
           h('div', { class: 'chan-meta', text: `${c.videos.length} video · ${c.sources.filter((s) => s.type === 'playlist').length} liste` })),
         h('div', { class: 'chan-actions' },
           h('button', { class: 'btn small', type: 'button', 'aria-label': 'Yukarı', text: '▲', disabled: idx === 0, onclick: () => moveChan(idx, -1) }),
-          h('button', { class: 'btn small', type: 'button', 'aria-label': 'Aşağı', text: '▼', disabled: idx === db.channels.length - 1, onclick: () => moveChan(idx, 1) }),
+          h('button', { class: 'btn small', type: 'button', 'aria-label': 'Aşağı', text: '▼', disabled: idx === ep.channels.length - 1, onclick: () => moveChan(idx, 1) }),
           h('button', { class: 'btn small', type: 'button', text: open ? 'Kapat' : 'Düzenle', onclick: () => { open ? expanded.delete(c.id) : expanded.add(c.id); renderChanList(); } }),
           hasPl ? h('button', { class: 'btn small', type: 'button', text: 'Yenile', onclick: (e) => refreshChannel(c.id, e.currentTarget) }) : null,
-          confirmBtn('Sil', 'Emin misiniz?', '', () => { db.channels = db.channels.filter((x) => x.id !== c.id); saveDb(); renderParent(); toast('Kategori silindi'); })));
+          confirmBtn('Sil', 'Emin misiniz?', '', () => { ep.channels = ep.channels.filter((x) => x.id !== c.id); saveDb(); renderParent(); toast('Kategori silindi'); })));
       const box = h('div', { class: 'chan' }, row);
       if (open) box.append(renderChanEditor(c));
       return box;
     }));
+  }
+
+  // Kategoriyi başka bir profile ekler (aynı adda kategori varsa videoları birleştirir)
+  function mergeChannelInto(profile, src) {
+    let dst = profile.channels.find((x) => x.name.toLocaleLowerCase('tr') === src.name.toLocaleLowerCase('tr'));
+    if (!dst) {
+      if (profile.channels.length >= MAX_CHANNELS) return 0;
+      dst = cleanChannel({ ...src, videos: [], hidden: [] }, false);
+      profile.channels.push(dst);
+    }
+    const have = new Set(dst.videos.map((v) => v.id));
+    let n = 0;
+    for (const v of src.videos) {
+      if (have.has(v.id) || dst.hidden.includes(v.id) || dst.videos.length >= MAX_VIDEOS_PER_CHANNEL) continue;
+      dst.videos.push({ ...v }); have.add(v.id); n++;
+    }
+    for (const s of src.sources) if (!dst.sources.some((x) => x.type === s.type && x.id === s.id)) dst.sources.push({ ...s });
+    return n;
   }
 
   function renderChanEditor(c) {
@@ -1023,6 +1273,26 @@
       class: 'color-opt', type: 'button', 'aria-pressed': String(col === c.color), '--c': col,
       onclick: () => { c.color = col; saveDb(); renderChanList(); },
     })));
+
+    const others = db.profiles.filter((p) => p.id !== editProfile().id);
+    let copyRow = null;
+    if (others.length) {
+      const sel = h('select', { 'aria-label': 'Hedef profil' },
+        h('option', { value: '*', text: 'Tüm diğer profiller' }),
+        ...others.map((p) => h('option', { value: p.id, text: p.name })));
+      copyRow = h('div', { class: 'field' }, h('span', { text: 'Başka profile kopyala' }),
+        h('div', { class: 'copy-row' }, sel, h('button', {
+          class: 'btn small', type: 'button', text: 'Kopyala',
+          onclick: () => {
+            const targets = sel.value === '*' ? others : [profileById(sel.value)].filter(Boolean);
+            let total = 0;
+            for (const p of targets) total += mergeChannelInto(p, c);
+            saveDb();
+            toast(`“${c.name}” → ${targets.map((p) => p.name).join(', ')} (${total} video)`, 3500);
+          },
+        })));
+    }
+
     const vids = c.videos.length
       ? c.videos.map((v) => h('div', { class: 'vid-row' },
         h('img', { src: thumb(v.id, 'mqdefault'), alt: '', loading: 'lazy' }),
@@ -1043,14 +1313,16 @@
       h('label', { class: 'field' }, h('span', { text: 'Ad' }), nameInput),
       h('div', { class: 'field' }, h('span', { text: 'Simge' }), icons),
       h('div', { class: 'field' }, h('span', { text: 'Renk' }), colors),
+      copyRow,
       h('div', { class: 'field' }, h('span', { text: 'Videolar' })),
       ...vids, restore);
   }
 
   function moveChan(i, d) {
+    const chans = editProfile().channels;
     const j = i + d;
-    if (j < 0 || j >= db.channels.length) return;
-    [db.channels[i], db.channels[j]] = [db.channels[j], db.channels[i]];
+    if (j < 0 || j >= chans.length) return;
+    [chans[i], chans[j]] = [chans[j], chans[i]];
     saveDb(); renderChanList(); renderTargets();
   }
 
@@ -1083,10 +1355,7 @@
   }
 
   async function oembed(url) {
-    const eps = [
-      'https://www.youtube.com/oembed?format=json&url=',
-      'https://noembed.com/embed?url=',
-    ];
+    const eps = ['https://www.youtube.com/oembed?format=json&url=', 'https://noembed.com/embed?url='];
     for (const ep of eps) {
       try {
         const ctl = new AbortController();
@@ -1157,7 +1426,6 @@
     el.className = 'form-status' + (kind ? ' ' + kind : '');
   }
 
-  // Bağlantı yapıştırılınca kategori adını otomatik doldur
   let nameAuto = true;
   $('add-name').addEventListener('input', () => { nameAuto = !$('add-name').value; });
   $('add-url').addEventListener('change', async () => {
@@ -1177,6 +1445,7 @@
     if (adding) return;
     const p = parseLink($('add-url').value);
     if (p.error) { setStatus(p.error, 'err'); return; }
+    const prof = editProfile();
     adding = true;
     $('add-submit').disabled = true;
     try {
@@ -1190,9 +1459,10 @@
       }
       if (!ids.length) { setStatus('Listede video bulunamadı.', 'err'); return; }
 
-      let ch = channelById($('add-target').value);
+      let ch = prof.channels.find((c) => c.id === $('add-target').value);
       const isNew = !ch;
       if (isNew) {
+        if (prof.channels.length >= MAX_CHANNELS) { setStatus(`Bir profilde en fazla ${MAX_CHANNELS} kategori olabilir.`, 'err'); return; }
         ch = cleanChannel({
           name: clampStr($('add-name').value, 24) || (p.type === 'playlist' ? 'Oynatma listesi' : 'Videolar'),
           icon: addIcon, color: addColor, sources: [], videos: [], hidden: [],
@@ -1203,9 +1473,18 @@
       const titles = await fetchTitles(newIds, (d, t) => setStatus(`Video bilgileri alınıyor… ${d}/${t}`));
       for (const id of newIds) ch.videos.push({ id, title: titles.get(id) || 'Video' });
       if (!ch.sources.some((s) => s.type === p.type && s.id === p.id)) ch.sources.push({ type: p.type, id: p.id });
-      if (isNew) db.channels.push(ch);
+      if (isNew) prof.channels.push(ch);
+
+      // seçilen diğer profillere de ekle
+      const alsoNames = [];
+      for (const id of addAlso) {
+        const other = profileById(id);
+        if (!other) continue;
+        mergeChannelInto(other, ch);
+        alsoNames.push(other.name);
+      }
       saveDb();
-      setStatus(`${newIds.length} video eklendi → “${ch.name}”`, 'ok');
+      setStatus(`${newIds.length} video eklendi → ${prof.name} / “${ch.name}”${alsoNames.length ? ' + ' + alsoNames.join(', ') : ''}`, 'ok');
       $('add-url').value = ''; $('add-name').value = ''; nameAuto = true;
       renderTargets(); renderChanList();
     } finally {
@@ -1215,7 +1494,7 @@
   });
 
   async function refreshChannel(id, btn) {
-    const ch = channelById(id);
+    const ch = editProfile().channels.find((c) => c.id === id);
     if (!ch) return;
     btn.disabled = true;
     btn.textContent = 'Yenileniyor…';
@@ -1237,28 +1516,140 @@
     }
   }
 
-  /* ---------- yedekleme ---------- */
-  $('export-btn').addEventListener('click', () => {
-    const data = { app: 'cocuk-kanalim', version: 1, exportedAt: new Date().toISOString(), channels: db.channels, settings: db.settings };
+  /* =========================================================
+     DIŞA / İÇE AKTARMA
+     ========================================================= */
+  // Dışa aktarılan profil: geçmiş ve günlük kullanım cihaza özeldir, dosyaya yazılmaz
+  const exportProfile = (p) => ({
+    name: p.name, avatar: p.avatar, color: p.color,
+    dailyLimitMin: p.dailyLimitMin, hours: { ...p.hours },
+    channels: p.channels.map((c) => ({ name: c.name, icon: c.icon, color: c.color, sources: c.sources, videos: c.videos, hidden: c.hidden })),
+  });
+
+  function download(name, data) {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const a = h('a', { href: URL.createObjectURL(blob), download: `cocuk-kanalim-yedek-${today()}.json` });
+    const a = h('a', { href: URL.createObjectURL(blob), download: name });
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  $('export-all').addEventListener('click', () => {
+    download(`cocuk-kanalim-tumu-${today()}.json`, {
+      app: APP_ID, kind: 'full', version: 2, exportedAt: new Date().toISOString(),
+      settings: db.settings, profiles: db.profiles.map(exportProfile),
+    });
+    toast('Tüm site dışa aktarıldı');
   });
+  $('prof-export').addEventListener('click', () => {
+    const p = editProfile();
+    download(`cocuk-kanalim-${fileSafe(p.name)}-${today()}.json`, {
+      app: APP_ID, kind: 'profile', version: 2, exportedAt: new Date().toISOString(), profile: exportProfile(p),
+    });
+    toast(`“${p.name}” profili dışa aktarıldı`);
+  });
+
+  // Dosyayı okur ve türünü belirler → { kind: 'full', profiles, settings } | { kind: 'profile', profile }
+  async function readBackup(file) {
+    if (!file) return null;
+    if (file.size > 5 * 1024 * 1024) throw new Error('Dosya çok büyük.');
+    let raw;
+    try { raw = JSON.parse(await file.text()); } catch { throw new Error('Dosya okunamadı (JSON değil).'); }
+    if (!raw || raw.app !== APP_ID) throw new Error('Bu dosya bir Çocuk Kanalım yedeği değil.');
+    if (Array.isArray(raw.profiles)) {
+      const profiles = raw.profiles.map((p, i) => cleanProfile(p, i, false)).filter(Boolean).slice(0, MAX_PROFILES);
+      if (!profiles.length) throw new Error('Dosyada profil yok.');
+      return { kind: 'full', profiles, settings: cleanSettings(raw.settings) };
+    }
+    if (raw.profile) return { kind: 'profile', profile: cleanProfile(raw.profile, db.profiles.length, false) };
+    if (Array.isArray(raw.channels)) {
+      // eski tek listeli sürümün yedeği
+      return { kind: 'profile', profile: cleanProfile({ name: 'İçe aktarılan', channels: raw.channels, dailyLimitMin: raw.settings?.dailyLimitMin }, db.profiles.length, false) };
+    }
+    throw new Error('Dosyada içe aktarılacak veri bulunamadı.');
+  }
+
+  const countVideos = (profiles) => profiles.reduce((n, p) => n + p.channels.reduce((m, c) => m + c.videos.length, 0), 0);
+
+  function addProfiles(list) {
+    let added = 0;
+    for (const p of list) {
+      if (db.profiles.length >= MAX_PROFILES) break;
+      p.id = uid();
+      p.history = [];
+      p.usage = { date: today(), seconds: 0 };
+      db.profiles.push(p);
+      added++;
+    }
+    return added;
+  }
+
+  function showImportBox(data) {
+    const box = $('import-box');
+    const close = () => { box.hidden = true; box.replaceChildren(); };
+    const ep = editProfile();
+    let title, actions;
+    if (data.kind === 'full') {
+      title = `Tüm site yedeği: ${data.profiles.length} profil (${data.profiles.map((p) => p.name).join(', ')}), ${countVideos(data.profiles)} video.`;
+      actions = [
+        confirmBtn('Mevcut her şeyi bununla değiştir', 'Emin misiniz? Mevcut profiller silinir', 'primary', () => {
+          db.profiles = data.profiles.map((p) => ({ ...p, id: uid() }));
+          db.settings = data.settings;
+          db.activeProfileId = db.profiles[0].id;
+          editProfileId = db.activeProfileId;
+          currentChannelId = null;
+          saveDb(); close(); renderParent();
+          toast(`${db.profiles.length} profil yüklendi`);
+        }),
+        h('button', {
+          class: 'btn small', type: 'button', text: 'Mevcut profillere ekle',
+          onclick: () => { const n = addProfiles(data.profiles); saveDb(); close(); renderParent(); toast(`${n} profil eklendi`); },
+        }),
+      ];
+    } else {
+      const p = data.profile;
+      title = `Profil yedeği: “${p.name}” — ${p.channels.length} kategori, ${countVideos([p])} video.`;
+      actions = [
+        h('button', {
+          class: 'btn small primary', type: 'button', text: 'Yeni profil olarak ekle',
+          disabled: db.profiles.length >= MAX_PROFILES,
+          onclick: () => { addProfiles([p]); editProfileId = p.id; saveDb(); close(); renderParent(); toast(`“${p.name}” profili eklendi`); },
+        }),
+        h('button', {
+          class: 'btn small', type: 'button', text: `Kategorilerini “${ep.name}” profiline ekle`,
+          onclick: () => {
+            let n = 0;
+            for (const c of p.channels) n += mergeChannelInto(ep, c);
+            saveDb(); close(); renderParent(); toast(`${n} video “${ep.name}” profiline eklendi`);
+          },
+        }),
+      ];
+    }
+    box.replaceChildren(h('b', { text: title }), h('div', { class: 'btn-row' }, ...actions, h('button', { class: 'btn small ghost', type: 'button', text: 'Vazgeç', onclick: close })));
+    box.hidden = false;
+    box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
   $('import-file').addEventListener('change', async (e) => {
     const f = e.target.files?.[0];
     e.target.value = '';
-    if (!f) return;
-    if (f.size > 2 * 1024 * 1024) { toast('Dosya çok büyük.'); return; }
+    try { const d = await readBackup(f); if (d) showImportBox(d); }
+    catch (err) { toast(err.message || 'Geçersiz yedek dosyası.', 3500); }
+  });
+
+  // Profil bölümündeki "Bu profile içe aktar": dosyadaki kategoriler seçili profile eklenir
+  $('prof-import').addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
     try {
-      const raw = JSON.parse(await f.text());
-      if (!raw || raw.app !== 'cocuk-kanalim') throw new Error('format');
-      const clean = cleanDb({ ...raw, pin: null });
-      db.channels = clean.channels;
-      db.settings = clean.settings;   // PIN değişmez
+      const d = await readBackup(f);
+      if (!d) return;
+      const ep = editProfile();
+      const sources = d.kind === 'full' ? d.profiles : [d.profile];
+      let n = 0;
+      for (const p of sources) for (const c of p.channels) n += mergeChannelInto(ep, c);
       saveDb(); renderParent();
-      toast(`${db.channels.length} kategori içe aktarıldı`);
-    } catch { toast('Geçersiz yedek dosyası.'); }
+      toast(`${n} video “${ep.name}” profiline eklendi`, 3000);
+    } catch (err) { toast(err.message || 'Geçersiz yedek dosyası.', 3500); }
   });
 
   $('wipe-all').replaceWith(confirmBtn('Tüm verileri sil', 'Emin misiniz? Geri alınamaz', 'ghost', () => {
@@ -1272,11 +1663,12 @@
      ========================================================= */
   function updateStart() {
     if (!db.pin) {
-      $('start-sub').textContent = 'Hoş geldiniz! Önce bir ebeveyn PIN’i oluşturun ve video listesi ekleyin.';
+      $('start-sub').textContent = 'Hoş geldiniz! Önce bir ebeveyn PIN’i oluşturun, çocuklarınız için profil ve video listesi ekleyin.';
       $('btn-start').querySelector('span').textContent = 'Kurulumu başlat';
       $('btn-start-parent').hidden = true;
     } else {
-      $('start-sub').textContent = visibleChannels().length ? 'Hazır mısın?' : 'Henüz video eklenmedi. Ebeveyn panelinden ekleyebilirsiniz.';
+      const any = db.profiles.some((p) => p.channels.some((c) => c.videos.length));
+      $('start-sub').textContent = any ? 'Hazır mısın?' : 'Henüz video eklenmedi. Ebeveyn panelinden ekleyebilirsiniz.';
       $('btn-start').querySelector('span').textContent = 'Başla';
       $('btn-start-parent').hidden = false;
     }
@@ -1295,6 +1687,7 @@
   let lastKeyNav = 0;
   function activeLayer() {
     if (isOpen('pin')) return $('pin');
+    if (isOpen('install-help')) return $('install-help');
     if (isOpen('parent')) return $('parent');
     if (!$('resume').hidden) return $('resume');
     return $('view-' + currentView);
@@ -1305,20 +1698,19 @@
         if (el.closest('[hidden]')) return false;
         const r = el.getBoundingClientRect();
         if (!r.width || !r.height) return false;
-        if (currentView === 'player' && el.closest('.controls') && !$('controls').classList.contains('show') && root === $('view-player')) return false;
+        if (root === $('view-player') && el.closest('.controls') && !$('controls').classList.contains('show')) return false;
         return true;
       });
   }
   function focusFirst() {
     const layer = activeLayer();
-    if (!layer || layer.contains(document.activeElement) && document.activeElement !== document.body) return;
-    const prefer = layer.querySelector('.cat[aria-selected="true"], #btn-start, #btn-resume, #btn-relock, .card');
+    if (!layer || (layer.contains(document.activeElement) && document.activeElement !== document.body)) return;
+    const prefer = layer.querySelector('.cat[aria-selected="true"], #btn-start, #btn-resume, #btn-relock, .pick, .card');
     (prefer && !prefer.closest('[hidden]') ? prefer : focusables(layer)[0])?.focus({ preventScroll: true });
   }
 
   function spatialMove(dir) {
-    const layer = activeLayer();
-    const items = focusables(layer);
+    const items = focusables(activeLayer());
     if (!items.length) return;
     const cur = document.activeElement;
     if (!cur || !items.includes(cur)) { items[0].focus(); return; }
@@ -1328,8 +1720,7 @@
     for (const el of items) {
       if (el === cur) continue;
       const b = el.getBoundingClientRect();
-      const bc = { x: b.left + b.width / 2, y: b.top + b.height / 2 };
-      const dx = bc.x - ac.x, dy = bc.y - ac.y;
+      const dx = b.left + b.width / 2 - ac.x, dy = b.top + b.height / 2 - ac.y;
       let main, cross;
       if (dir === 'right') { if (b.left < a.right - 4 && dx <= 4) continue; main = dx; cross = dy; }
       else if (dir === 'left') { if (b.right > a.left + 4 && dx >= -4) continue; main = -dx; cross = dy; }
@@ -1367,22 +1758,104 @@
   });
 
   /* =========================================================
+     UYGULAMAYI YÜKLE (PWA)
+     ========================================================= */
+  let installEvt = null;
+  const ua = navigator.userAgent;
+  const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isSafariMac = !isIOS && /Macintosh/.test(ua) && /Safari/.test(ua) && !/Chrome|Chromium|Edg|Firefox/.test(ua);
+  const isFirefox = /Firefox/.test(ua);
+  const isInstalled = () => matchMedia('(display-mode: standalone), (display-mode: fullscreen), (display-mode: minimal-ui), (display-mode: window-controls-overlay)').matches || navigator.standalone === true;
+
+  function updateInstallUi() {
+    const installed = isInstalled();
+    $('btn-install-start').hidden = installed;
+    $('install-row').hidden = installed;
+    $('install-text').textContent = installEvt
+      ? 'Ana ekrana / masaüstüne simge olarak ekler; tarayıcı çubukları olmadan tam ekran açılır.'
+      : 'Ana ekrana / masaüstüne simge olarak ekler. Tarayıcınız için adımları göstereceğiz.';
+  }
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();          // tarayıcının kendi küçük çubuğunu değil, bizim düğmemizi kullan
+    installEvt = e;
+    updateInstallUi();
+  });
+  window.addEventListener('appinstalled', () => {
+    installEvt = null;
+    updateInstallUi();
+    $('install-help').hidden = true;
+    toast('Uygulama yüklendi! Artık ana ekrandaki simgeden açabilirsiniz.', 4000);
+  });
+  matchMedia('(display-mode: standalone)').addEventListener?.('change', updateInstallUi);
+
+  function installSteps() {
+    const share = h('span', { class: 'inline-ico' }, icon('i-share'));
+    if (isIOS) return [
+      ['Safari ile açın (Chrome değil, iPhone/iPad’de yalnızca Safari yükleyebilir).'],
+      ['Alttaki / üstteki ', share, ' Paylaş düğmesine dokunun.'],
+      ['Listeyi kaydırıp “Ana Ekrana Ekle”yi seçin, sonra “Ekle”ye dokunun.'],
+      ['Ana ekranda çıkan Çocuk Kanalım simgesinden açın.'],
+      ['Tam kilit için: Ayarlar → Erişilebilirlik → Rehberli Erişim’i açın, uygulamadayken yan tuşa 3 kez basın.'],
+    ];
+    if (isSafariMac) return [
+      ['Safari menüsünden Dosya → “Dock’a Ekle…” seçin.'],
+      ['“Ekle”ye basın; uygulama Dock’ta ve Launchpad’de görünür.'],
+    ];
+    if (isFirefox) return [
+      ['Firefox masaüstünde uygulama yüklemeyi desteklemez. Chrome veya Edge ile açın.'],
+      ['Android’de Firefox: ⋮ menü → “Ana ekrana ekle” / “Yükle”.'],
+    ];
+    return [
+      ['Adres çubuğunun sağındaki yükle simgesine (⊕ veya bilgisayar/ok) basın, ya da'],
+      ['⋮ menüsünden “Uygulamayı yükle” / “Ana ekrana ekle”yi seçin.'],
+      ['Seçenek görünmüyorsa sayfayı yenileyip birkaç saniye bekleyin (site https ile açılmış olmalı).'],
+    ];
+  }
+
+  async function doInstall() {
+    if (installEvt) {
+      const evt = installEvt;
+      installEvt = null;
+      try {
+        await evt.prompt();
+        const choice = await evt.userChoice;
+        if (choice?.outcome !== 'accepted') toast('Yükleme iptal edildi. İsterseniz tekrar deneyebilirsiniz.');
+      } catch { showInstallHelp(); }
+      updateInstallUi();
+      return;
+    }
+    showInstallHelp();
+  }
+
+  function showInstallHelp() {
+    $('install-steps').replaceChildren(...installSteps().map((parts) => h('li', null, ...parts)));
+    $('install-help').hidden = false;
+    $('install-ok').focus();
+  }
+  const closeInstallHelp = () => { $('install-help').hidden = true; focusFirst(); };
+  $('install-close').addEventListener('click', closeInstallHelp);
+  $('install-ok').addEventListener('click', closeInstallHelp);
+  $('btn-install-start').addEventListener('click', doInstall);
+  $('btn-install').addEventListener('click', doInstall);
+  updateInstallUi();
+
+  /* =========================================================
      BAŞLAT
      ========================================================= */
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
     window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => { /* yok say */ }));
   }
 
-  // Başka sekmede veri değişirse güncelle
   window.addEventListener('storage', (e) => {
     if (e.key !== STORE_KEY) return;
     db = loadDb();
     if (currentView === 'home') renderHome();
+    if (isOpen('parent')) renderParent();
     updateStart();
   });
 
   updateStart();
   showView('start');
-  // YouTube API'yi önceden yükle (ilk video daha hızlı açılsın)
   loadYT().catch(() => { /* çevrimdışı olabilir */ });
 })();

@@ -1,6 +1,6 @@
 /* Çocuk Kanalım — service worker
    Yalnızca uygulamanın kendi dosyalarını önbelleğe alır. YouTube içerikleri önbelleğe alınmaz. */
-const VERSION = 'ck-v1.0.0';
+const VERSION = 'ck-v1.2.0';
 const SHELL = [
   './',
   './index.html',
